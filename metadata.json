@@ -1,0 +1,6 @@
+{
+  "name": "لين — مساعدتكِ الشخصية",
+  "description": "مساحة دردشة خاصة ومساعدة شخصية باللغة العربية تتذكّر تفاصيل محادثاتكِ وأهدافكِ وتساعدكِ على تنظيم وقتكِ وتنفيذ خططكِ.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

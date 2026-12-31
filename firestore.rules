@@ -1,0 +1,348 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp;
+    }
+
+    function isValidBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 200));
+    }
+
+    // --- Validation Blueprints (called on BOTH create and update) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'displayName', 'preferredCallName',
+          'communicationTone', 'email', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'preferredCallName',
+          'communicationTone', 'email', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidBoundedString(data.displayName, 1, 80)
+        && isValidBoundedString(data.preferredCallName, 0, 50)
+        && data.communicationTone in ['balanced', 'bold', 'gentle']
+        && isValidBoundedString(data.email, 0, 160)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatThread(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'mode', 'lastMessagePreview',
+          'messageCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'mode', 'lastMessagePreview',
+          'messageCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidBoundedString(data.title, 1, 120)
+        && data.mode in ['chat', 'plan', 'focus', 'decisions']
+        && isValidBoundedString(data.lastMessagePreview, 0, 200)
+        && data.messageCount is int
+        && data.messageCount >= 0
+        && data.messageCount <= 5000
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data, userId, threadId) {
+      return data.keys().hasAll(['ownerId', 'threadId', 'role', 'content', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'threadId', 'role', 'content', 'actionsTaken', 'createdAt'])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.threadId == threadId
+        && isValidId(data.threadId)
+        && data.role in ['user', 'assistant']
+        && isValidBoundedString(data.content, 1, 16000)
+        && (!('actionsTaken' in data) || isValidStringList(data.actionsTaken, 10))
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidGoal(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'description', 'category',
+          'status', 'targetDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'category',
+          'status', 'targetDate', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidBoundedString(data.title, 1, 140)
+        && isValidBoundedString(data.description, 0, 1000)
+        && data.category in ['work', 'study', 'languages', 'coding', 'health', 'personal']
+        && data.status in ['active', 'paused', 'completed']
+        && isValidBoundedString(data.targetDate, 0, 40)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGoalStep(data, userId, goalId) {
+      return data.keys().hasAll([
+          'ownerId', 'goalId', 'title', 'done',
+          'priority', 'estimatedMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'goalId', 'title', 'done',
+          'priority', 'estimatedMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.goalId == goalId
+        && isValidId(data.goalId)
+        && isValidBoundedString(data.title, 1, 200)
+        && data.done is bool
+        && data.priority in ['now', 'next', 'later']
+        && data.estimatedMinutes is int
+        && data.estimatedMinutes >= 0
+        && data.estimatedMinutes <= 600
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMemoryNote(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'content', 'category', 'importance',
+          'source', 'pinned', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'content', 'category', 'importance',
+          'source', 'pinned', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidBoundedString(data.content, 1, 600)
+        && data.category in ['goal', 'preference', 'life', 'commitment', 'habit', 'project']
+        && data.importance in ['high', 'normal']
+        && data.source in ['chat', 'manual']
+        && data.pinned is bool
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredCallName', 'communicationTone', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Private Chat Threads
+      match /threads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isValidChatThread(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isValidChatThread(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'messageCount', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        // Immutable Messages inside Thread (Master Gate)
+        match /messages/{messageId} {
+          allow get: if isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+          allow create: if isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isValidChatMessage(incoming(), userId, threadId)
+            && incoming().createdAt == request.time
+            && get(/databases/$(database)/documents/users/$(userId)/threads/$(threadId)).data.ownerId == request.auth.uid;
+
+          allow update: if false;
+
+          allow delete: if isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+        }
+      }
+
+      // Personal Goals
+      match /goals/{goalId} {
+        allow get: if isValidId(userId) && isValidId(goalId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(goalId)
+          && isOwner(userId)
+          && isValidGoal(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(goalId)
+          && isOwner(userId)
+          && isValidGoal(incoming(), userId)
+          && existing().status != 'completed'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'targetDate', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(goalId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        // Actionable Steps inside Goal (Master Gate)
+        match /steps/{stepId} {
+          allow get: if isValidId(userId)
+            && isValidId(goalId)
+            && isValidId(stepId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+          allow create: if isValidId(userId)
+            && isValidId(goalId)
+            && isValidId(stepId)
+            && isOwner(userId)
+            && isValidGoalStep(incoming(), userId, goalId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && get(/databases/$(database)/documents/users/$(userId)/goals/$(goalId)).data.ownerId == request.auth.uid;
+
+          allow update: if isValidId(userId)
+            && isValidId(goalId)
+            && isValidId(stepId)
+            && isOwner(userId)
+            && isValidGoalStep(incoming(), userId, goalId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().goalId == existing().goalId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['done', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'priority', 'estimatedMinutes', 'updatedAt'])
+            )
+            && get(/databases/$(database)/documents/users/$(userId)/goals/$(goalId)).data.ownerId == request.auth.uid;
+
+          allow delete: if isValidId(userId)
+            && isValidId(goalId)
+            && isValidId(stepId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+        }
+      }
+
+      // Personal Memories & Commitments
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemoryNote(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemoryNote(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().source == existing().source
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['content', 'category', 'importance', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
